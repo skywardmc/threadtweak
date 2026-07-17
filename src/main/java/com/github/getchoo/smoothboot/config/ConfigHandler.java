@@ -47,6 +47,6 @@ public class ConfigHandler {
     public static void openConfigFile() {
         String configPath = System.getProperty("user.dir") + "/config/" + SmoothBoot.MOD_ID + ".json";
 
-        Util.getOperatingSystem().open(new File(configPath));
+        Util.getPlatform().openFile(new File(configPath));
     }
 }
