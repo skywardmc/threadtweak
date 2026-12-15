@@ -2,16 +2,13 @@ package com.github.getchoo.smoothboot.mixin;
 
 import com.github.getchoo.smoothboot.SmoothBoot;
 import com.github.getchoo.smoothboot.util.LoggingForkJoinWorkerThread;
+import net.minecraft.TracingExecutor;
 import net.minecraft.util.Util;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.thread.NameableExecutor;
 import org.spongepowered.asm.mixin.*;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.Objects;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -20,42 +17,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 @Mixin(Util.class)
 public abstract class UtilMixin {
-	/*@Shadow @Final @Mutable
-	private static ExecutorService BOOTSTRAP_EXECUTOR;*/
-	
-	@Shadow @Final @Mutable
-	private static NameableExecutor MAIN_WORKER_EXECUTOR;
-	
-	@Shadow @Final @Mutable
-	private static NameableExecutor IO_WORKER_EXECUTOR;
-
 	@Shadow
-	private static void uncaughtExceptionHandler(Thread thread, Throwable throwable) {}
+	private static void onThreadException(Thread thread, Throwable throwable) {}
 
-	/*@Inject(method = "getBootstrapExecutor", at = @At("HEAD"))
-	private static void onGetBootstrapExecutor(CallbackInfoReturnable<Executor> ci) {
-		if (!SmoothBoot.initBootstrap) {
-			BOOTSTRAP_EXECUTOR = replWorker("Bootstrap");
-			SmoothBoot.LOGGER.debug("Bootstrap worker replaced");
-			SmoothBoot.initBootstrap = true;
-		}
-	}*/ //FIXME 1.19.4
-
-	@Inject(method = "getMainWorkerExecutor", at = @At("HEAD"))
-	private static void onGetMainWorkerExecutor(CallbackInfoReturnable<Executor> ci) {
-		if (!SmoothBoot.initMainWorker) {
-			MAIN_WORKER_EXECUTOR = replWorker("Main");
-			SmoothBoot.LOGGER.debug("Main worker replaced");
-			SmoothBoot.initMainWorker = true;
-		}
+	/**
+	 * Replaces the executors while Util creates them in its static initializer.
+	 * Only the "Main" background executor goes through makeExecutor.
+	 */
+	@Inject(method = "makeExecutor", at = @At("HEAD"), cancellable = true)
+	private static void onMakeExecutor(String name, CallbackInfoReturnable<TracingExecutor> cir) {
+		cir.setReturnValue(replWorker(name));
+		SmoothBoot.LOGGER.debug("{} worker replaced", name);
 	}
 
-	@Inject(method = "getIoWorkerExecutor", at = @At("HEAD"))
-	private static void onGetIoWorkerExecutor(CallbackInfoReturnable<Executor> ci) {
-		if (!SmoothBoot.initIOWorker) {
-			IO_WORKER_EXECUTOR = replIoWorker();
+	/**
+	 * Only the IO pool is replaced. The download pool made by the same method keeps its vanilla threads.
+	 */
+	@Inject(method = "makeIoExecutor", at = @At("HEAD"), cancellable = true)
+	private static void onMakeIoExecutor(String prefix, boolean daemon, CallbackInfoReturnable<TracingExecutor> cir) {
+		if (prefix.equals("IO-Worker-")) {
+			cir.setReturnValue(replIoWorker());
 			SmoothBoot.LOGGER.debug("IO worker replaced");
-			SmoothBoot.initIOWorker = true;
 		}
 	}
 
@@ -63,7 +45,7 @@ public abstract class UtilMixin {
 	 * Replace
 	 */
 	@Unique
-	private static NameableExecutor replWorker(String name) {
+	private static TracingExecutor replWorker(String name) {
 		if (!SmoothBoot.initConfig) {
 			SmoothBoot.regConfig();
 			SmoothBoot.initConfig = true;
@@ -71,45 +53,38 @@ public abstract class UtilMixin {
 
 		AtomicInteger atomicInteger = new AtomicInteger(1);
 
-		ExecutorService service = new ForkJoinPool(MathHelper.clamp(select(name, SmoothBoot.config.threadCount.bootstrap,
-			SmoothBoot.config.threadCount.main), 1, 0x7fff), forkJoinPool -> {
+		ExecutorService service = new ForkJoinPool(Math.clamp(SmoothBoot.config.threadCount.main, 1, 0x7fff), forkJoinPool -> {
 				String workerName = "Worker-" + name + "-" + atomicInteger.getAndIncrement();
-                SmoothBoot.LOGGER.debug("Initialized {}", workerName);
+				SmoothBoot.LOGGER.debug("Initialized {}", workerName);
 
 				ForkJoinWorkerThread forkJoinWorkerThread = new LoggingForkJoinWorkerThread(forkJoinPool, SmoothBoot.LOGGER);
-				forkJoinWorkerThread.setPriority(select(name, SmoothBoot.config.threadPriority.bootstrap,
-					SmoothBoot.config.threadPriority.main));
+				forkJoinWorkerThread.setPriority(SmoothBoot.config.threadPriority.main);
 				forkJoinWorkerThread.setName(workerName);
 				return forkJoinWorkerThread;
-		}, UtilMixin::uncaughtExceptionHandler, true);
+		}, UtilMixin::onThreadException, true);
 
-		return new NameableExecutor(service);
+		return new TracingExecutor(service);
 	}
 
 	/**
 	 * Replace
 	 */
 	@Unique
-	private static NameableExecutor replIoWorker() {
+	private static TracingExecutor replIoWorker() {
 		AtomicInteger atomicInteger = new AtomicInteger(1);
 
 		ExecutorService service = Executors.newCachedThreadPool(runnable -> {
 			String workerName = "IO-Worker-" + atomicInteger.getAndIncrement();
-            SmoothBoot.LOGGER.debug("Initialized {}", workerName);
-			
+			SmoothBoot.LOGGER.debug("Initialized {}", workerName);
+
 			Thread thread = new Thread(runnable);
 			thread.setName(workerName);
 			thread.setDaemon(true);
 			thread.setPriority(SmoothBoot.config.threadPriority.io);
-			thread.setUncaughtExceptionHandler(UtilMixin::uncaughtExceptionHandler);
+			thread.setUncaughtExceptionHandler(UtilMixin::onThreadException);
 			return thread;
 		});
 
-		return new NameableExecutor(service);
-	}
-	
-	@Unique
-	private static <T> T select(String name, T bootstrap, T main) {
-		return Objects.equals(name, "Bootstrap") ? bootstrap : main;
+		return new TracingExecutor(service);
 	}
 }

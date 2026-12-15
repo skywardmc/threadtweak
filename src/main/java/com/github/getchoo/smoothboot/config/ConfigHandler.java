@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 import com.github.getchoo.smoothboot.SmoothBoot;
-import net.minecraft.util.Util;
+import com.mojang.blaze3d.Blaze3D;
 
 import java.io.File;
 import java.io.FileReader;
@@ -47,6 +47,6 @@ public class ConfigHandler {
     public static void openConfigFile() {
         String configPath = System.getProperty("user.dir") + "/config/" + SmoothBoot.MOD_ID + ".json";
 
-        Util.getOperatingSystem().open(new File(configPath));
+        Blaze3D.openPath(new File(configPath).toPath());
     }
 }
